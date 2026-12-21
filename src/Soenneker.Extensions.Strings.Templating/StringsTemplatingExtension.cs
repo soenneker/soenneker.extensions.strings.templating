@@ -1,5 +1,6 @@
 using Scriban;
 using Scriban.Runtime;
+using Scriban.Syntax;
 using Soenneker.Dictionaries.Concurrent.AutoClearing;
 using Soenneker.Extensions.String;
 using Soenneker.Utils.PooledStringBuilders;
@@ -40,7 +41,9 @@ public static class StringsTemplatingExtension
         if (templateText.IsNullOrWhiteSpace())
             throw new ArgumentException("Template string is required", nameof(templateText));
 
-        if (!templateText.Contains('{') && replacements is not { Count: > 0 } && partials is not { Count: > 0 })
+        if (!templateText.Contains('{') &&
+            ((replacements is not { Count: > 0 } && partials is not { Count: > 0 }) ||
+             (templateText.Length < _outputLimit && !templateText.Contains('\0'))))
             return new ValueTask<string>(templateText);
 
         // Parse or get from cache
@@ -71,6 +74,10 @@ public static class StringsTemplatingExtension
             throw new InvalidOperationException(sb.ToString());
         });
 
+        string? rendered = TryRenderSimple(parsedTemplate, replacements, partials);
+        if (rendered is not null)
+            return new ValueTask<string>(rendered);
+
         int replacementCount = replacements?.Count ?? 0;
         int partialsCount = partials?.Count ?? 0;
 
@@ -100,4 +107,78 @@ public static class StringsTemplatingExtension
 
         return parsedTemplate.RenderAsync(context);
     }
+
+    // Let Scriban handle values that reach its default string limit (Scriban 7.7).
+    private const int _outputLimit = 1024 * 1024;
+
+    private static string? TryRenderSimple(Template template, Dictionary<string, object?>? replacements, Dictionary<string, string>? partials)
+    {
+        if (template.Page?.Body is not { } body || !IsOrdinal(replacements) || !IsOrdinal(partials))
+            return null;
+
+        var statements = body.Statements;
+        if (statements.Count == 1 && statements[0] is ScriptRawStatement literal && literal.Text.Length < _outputLimit)
+            return literal.Text.ToString();
+
+        var output = new PooledStringBuilder(stackalloc char[256]);
+        try
+        {
+            for (int i = 0; i < statements.Count; i++)
+            {
+                // Only consume parsed literals and direct globals. All other syntax needs a Scriban context.
+                switch (statements[i])
+                {
+                    case ScriptRawStatement raw:
+                        if (raw.Text.Length >= _outputLimit - output.Length)
+                            return null;
+                        output.Append(raw.Text.FullText.AsSpan(raw.Text.Index, raw.Text.Length));
+                        break;
+                    case ScriptEscapeStatement escape when string.IsNullOrEmpty(escape.Indent):
+                        break;
+                    case ScriptExpressionStatement { Expression: ScriptVariableGlobal variable }:
+                        // Partials are installed last by the full renderer.
+                        object? value;
+                        if (partials is not null && partials.TryGetValue(variable.Name, out string? partial))
+                            value = partial;
+                        else if (replacements is null || !replacements.TryGetValue(variable.Name, out value))
+                            return null;
+
+                        if (value is string text)
+                        {
+                            if (text.Length >= _outputLimit - output.Length)
+                                return null;
+
+                            if (i == 1 && statements.Count == 3 && statements[0] is ScriptEscapeStatement &&
+                                statements[2] is ScriptEscapeStatement { IsClosing: true })
+                                return text;
+
+                            output.Append(text);
+                        }
+                        else if (value is int number)
+                            output.Append(number);
+                        else if (value is long integer)
+                            output.Append(integer);
+                        else if (value is bool flag)
+                            output.Append(flag ? "true" : "false");
+                        else if (value is not null)
+                            return null;
+
+                        if (output.Length >= _outputLimit)
+                            return null;
+                        break;
+                    default:
+                        return null;
+                }
+            }
+
+            return output.ToString();
+        }
+        finally
+        {
+            output.Dispose(clear: true);
+        }
+    }
+
+    private static bool IsOrdinal<T>(Dictionary<string, T>? values) =>
+        values is null || ReferenceEquals(values.Comparer, EqualityComparer<string>.Default) || ReferenceEquals(values.Comparer, StringComparer.Ordinal);
 }
