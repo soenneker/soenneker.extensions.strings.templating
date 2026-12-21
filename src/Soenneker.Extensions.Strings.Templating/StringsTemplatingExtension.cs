@@ -40,7 +40,7 @@ public static class StringsTemplatingExtension
         if (templateText.IsNullOrWhiteSpace())
             throw new ArgumentException("Template string is required", nameof(templateText));
 
-        if (!templateText.Contains('{') && replacements is null && partials is null)
+        if (!templateText.Contains('{') && replacements is not { Count: > 0 } && partials is not { Count: > 0 })
             return new ValueTask<string>(templateText);
 
         // Parse or get from cache
