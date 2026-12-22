@@ -48,6 +48,6 @@
     <ItemGroup>
         <PackageReference Include="Scriban" Version="7.7.0" />
         <PackageReference Include="Soenneker.Dictionaries.Concurrent.AutoClearing" Version="11.0.127" />
-        <PackageReference Include="Soenneker.Extensions.String" Version="11.0.861" />
+        <PackageReference Include="Soenneker.Extensions.String" Version="11.0.866" />
     </ItemGroup>
 </Project>
